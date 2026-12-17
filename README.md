@@ -44,6 +44,7 @@ Document Image / PDF
       ├─► patch_localization.py→ Spatial density / overlap (batched patches)
       ├─► copy_move_detection.py → Copy-move forgery detection (new)
       ├─► document_type_classifier.py → Auto document type (new)
+      ├─► pdf_structure.py     → Deterministic PDF structure lane (revisions, objects, dates, fonts, signatures)
       │
       └─► fusion.py            → Weighted risk score → Low / Medium / High
             │
@@ -51,6 +52,59 @@ Document Image / PDF
             ├─► model_monitoring.py     → Track drift and performance
             └─► alerting.py             → Send notifications
 ```
+
+---
+
+## 🔍 PDF structure lane (deterministic)
+
+`pdf_structure.py` reads a PDF as bytes and reports what the file's own structure says about editing.
+No model, no score, no threshold, standard library only.
+
+The pixel signals above answer "does this region look recompressed", which on a born-digital PDF is a
+guess. The structure answers "was this file edited after it was issued", which a person can check. It
+parses the file itself and never repairs it first, because every common PDF library rebuilds a broken
+cross-reference table on open, and that rebuild erases the evidence a hand edit leaves behind.
+
+What it reports, each as a named finding carrying the object number, revision, date and page:
+
+| finding | what it means |
+| --- | --- |
+| `stale_text_in_file` | text no page draws any more is still stored in a content stream inside the file |
+| `content_after_text_revision` | an image, a visible annotation or a font arrived on a page after the text it sits on |
+| `font_in_later_revision`, `font_used_once` | a font that only exists in a later revision, or is used for a single run |
+| `content_changed_without_date_update`, `mod_date_goes_backwards` | page content rewritten while the recorded modification date stayed put or moved backwards |
+| `metadata_date_order`, `metadata_info_vs_xmp`, `metadata_date_future` | the dates disagree with each other or with the XMP packet |
+| `duplicate_object_number`, `orphan_object`, `broken_xref_offset` | objects listed twice, objects nothing points at, offsets that land on nothing |
+| `page_count_mismatch` | the page tree's `/Count` disagrees with the pages that are reachable |
+| `objects_after_signature` | objects written after the byte range a signature covers |
+| `encrypted_file` | the file is encrypted, so content checks are blind and a clean result is inconclusive |
+
+```bash
+python pdf_structure.py samples/tampered_invoice_amount.pdf   # readable report
+python pdf_structure.py samples/clean_invoice.pdf --json      # the same as a dict
+python demo_app.py                                            # web page, http://127.0.0.1:8765
+```
+
+`demo_app.py` is a one-file demo page with no dependencies beyond Python: upload a PDF or click one of
+the samples, and it renders the revision table, the pages and every finding. It does not need
+TensorFlow or the model files, so it starts in a second on any machine.
+
+`samples/` holds six small PDFs to try: three clean, and three edited in a controlled way (an amount
+re-typed over a redaction, a contract edited after signing, an object number appended twice). Each
+one's expected verdict is in `samples/README.md`.
+
+**Measured on 73 generated files** (`tools/make_pdf_ground_truth.py`, `tools/run_pdf_lane_eval.py`):
+42 of 42 tampered files caught, 0 of 25 clean files flagged, including the same documents re-written
+by qpdf, qpdf --linearize, PyMuPDF and pikepdf. The same edits applied to LibreOffice, matplotlib and
+PyMuPDF output were caught 5 of 5 with no clean file flagged. Nine tests: `python -m unittest discover -s tests`.
+
+**What it cannot do.** A document edited and then printed to a new PDF leaves no structural trace. A
+scan has no text layer, so there is no stale text and no font evidence. Text in a CID font without a
+`/ToUnicode` map is dropped rather than guessed at. Signatures are reported by byte range only; the
+CMS blob is not validated. And the lane reports evidence, it does not declare forgery: a second save
+is normal, and a person reads the findings next to the content.
+
+Full note, including the three worked examples and the false-alarm classes: [`PDF_STRUCTURE_LANE.md`](PDF_STRUCTURE_LANE.md).
 
 ---
 
