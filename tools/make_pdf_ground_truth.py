@@ -891,13 +891,64 @@ def build_cross_producer_set(outdir: str) -> list:
     return entries
 
 
+def build_samples(outdir: str) -> list:
+    """The six PDFs shipped in samples/: three clean, three edited."""
+    import tempfile
+
+    os.makedirs(outdir, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="pdf-samples-")
+    bases = {}
+    for name, builder in BASE_BUILDERS.items():
+        path = os.path.join(tmp, f"{name}.pdf")
+        builder(path)
+        if name in XMP_BASES:
+            _attach_xmp(path)
+        bases[name] = path
+
+    written = []
+
+    def keep(source: str, name: str) -> None:
+        target = os.path.join(outdir, name)
+        shutil.copyfile(source, target)
+        written.append(name)
+
+    keep(bases["invoice"], "clean_invoice.pdf")
+    keep(bases["statement"], "clean_statement.pdf")
+    keep(bases["contract"], "clean_contract.pdf")
+
+    edited = os.path.join(tmp, "invoice_amount.pdf")
+    _incremental(bases["invoice"], edited, lambda d: edit_redact_amount(d, "1,240.00", "8,240.00"))
+    keep(edited, "tampered_invoice_amount.pdf")
+
+    signed = os.path.join(tmp, "contract_signed.pdf")
+    after = os.path.join(tmp, "contract_after_signature.pdf")
+    tamper_after_signature(bases["contract"], signed, after, "9,60,000.00", "6,60,000.00")
+    keep(after, "tampered_contract_after_signature.pdf")
+
+    duplicate = os.path.join(tmp, "statement_duplicate.pdf")
+    tamper_duplicate_object(bases["statement"], duplicate)
+    keep(duplicate, "tampered_statement_duplicate_object.pdf")
+
+    shutil.rmtree(tmp, ignore_errors=True)
+    return written
+
+
 def main(argv=None):
     argv = list(argv if argv is not None else sys.argv[1:])
     cross = None
+    samples = None
+    if "--samples" in argv:
+        index = argv.index("--samples")
+        samples = argv[index + 1]
+        del argv[index:index + 2]
     if "--cross-producer" in argv:
         index = argv.index("--cross-producer")
         cross = argv[index + 1]
         del argv[index:index + 2]
+    if samples:
+        written = build_samples(samples)
+        print(f"wrote {len(written)} sample PDFs to {samples}: " + ", ".join(written))
+        return 0
     outdir = argv[0] if argv else "/tmp/pdf_ground_truth"
     entries = build_cross_producer_set(cross) if cross else build_corpus(outdir)
     outdir = cross or outdir
